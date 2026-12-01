@@ -3,144 +3,120 @@
 install.packages("tidyverse")
 install.packages("nasapower")
 install.packages("fixest")
-install.packages("Metrics")
+install.packages("solaR")
 library(tidyverse)
 library(nasapower)
 library(fixest)
 library(Metrics)
-################################Insert the local path to the downloaded satna dataset#########################################################
-NEWSATNASOLAR=read.csv("INSERT FILE PATH HERE") #INSERT FILE PATH HERE
-NEWSATNASOLAR=NEWSATNASOLAR%>%filter(!HouseholdID %in% c("HH_97","HH_98","HH_99"))%>%drop_na(Import,Export,Solar_Capacity_kw)
-###########################################Gross Generation Estimation########################################################################
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(grossGEN=0.80*(GHI*Solar_Capacity_kw)) 
-###########################################Self Consumption Extraction#########################################################################
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(SelfCon=grossGEN-Export)       #SelfCon=Self Consumption
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(DemE=SelfCon+Import, SSR=SelfCon/(SelfCon+Import)) #DemE=estimated total demand #SSR=Self Sufficiecy Ratio
-##########################################Ambient Temperature Extraction######################################################################
-Satna_Temp_daily=get_power(community = "re",
-                     temporal_api = "hourly",
-                     lonlat =c(80.86,24.56),
-                     dates=c("2024-06-01","2026-05-31"),
-                     pars = "T2m")
-Temp_SATNA=Satna_Temp_daily%>%group_by(DY,MO,YEAR)%>%summarise(TEMP=sum(T2M))
-Temp_SATNA1=Temp_SATNA%>%group_by(DY,MO,YEAR)%>%summarise(TEMP1=TEMP/24)
-Temp_SATNA2=Temp_SATNA1%>%group_by(YEAR,MO)%>%summarise(TEMP2=mean(TEMP1))
-Temp_SATNA2$month=seq(from=as.Date("2024-06-01"),to=as.Date("2026-05-01"),by="month")
-Temp_SATNA2=Temp_SATNA2%>%mutate(month=format(month,"%d-%m-%Y"))
-NEWSATNASOLAR=NEWSATNASOLAR%>%left_join(Temp_SATNA2,by="month")
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(EDR=Export/(SelfCon+Import)) #####EDR= Export-to-Demand Ratio(EDR)
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(GDR=Import/(SelfCon+Import)) #####GDR= Grid Dependency Ratio (GDR)
-####################################################CO2save##############################################################################
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(CO2save=(SelfCon+Export)*0.675)    ####Emission Factor=0.675
-####################################################C02emitt#############################################################################
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(CO2emitt=Import*0.675)
-#############################################NET CARBON EMISSION (NCE)####################################################################
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(NCE=CO2emitt-CO2save) #NCE=NET CARBON EMISSION
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(PEDR=EDR*100)
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(PGDR=GDR*100)
-NEWSATNASOLAR=NEWSATNASOLAR%>%mutate(PSSR=SSR*100)
-plot_data3=NEWSATNASOLAR%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))%>%filter(PGDR>0,PGDR<100)
-plot_data4=plot_data3%>%filter(PEDR>0,PEDR<100)
-plot_data5=plot_data4%>%filter(PSSR>0,PSSR<100)
-monthlyplot1=plot_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPGDR=mean(PGDR))
-monthlyplot1=monthlyplot1%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
-monthlyplot2=plot_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPEDR=mean(PEDR))
-monthlyplot2=monthlyplot2%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
-monthlyplot3=plot_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPSSR=mean(PSSR))
-monthlyplot3=monthlyplot3%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
-monthlyplot4=plot_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanNCE=mean(NCE))
-monthlyplot4=monthlyplot4%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
-monthlyplot5=plot_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPSSR=mean(PSSR),meanPEDR=mean(PEDR),meanPGDR=mean(PGDR))
-monthlyplot5=monthlyplot5%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y")) 
-long_plot=monthlyplot5%>%pivot_longer(cols = c(meanPSSR,meanPGDR,meanPEDR),
+library(solaR)
+####################################################GLOBAL HORIZONTAL IRRADIANCE EXTRACTION#################################################
+GHI_DATA1=get_power(community = "re",
+                   temporal_api = "hourly",
+                   lonlat =c(80.86,24.56),
+                   dates=c("2024-06-01","2026-05-31"),
+                   pars = "ALLSKY_SFC_SW_DWN")
+####################################################SATNA TEMPERATURE EXTRACTION##############################################################
+Satna_Temp_HO=get_power(community = "re",
+                           temporal_api = "hourly",
+                           lonlat =c(80.86,24.56),
+                           dates=c("2024-06-01","2026-05-31"),
+                           pars = "T2m")
+HOURLY_SATNA=seq(from=as.POSIXct("2024-06-01 00:00:00",tz="UTC"),
+                 to=as.POSIXct("2026-05-31 23:00:00",tz="UTC"),
+                 by="hour")
+meteo_data=zoo(data.frame(G0=GHI_DATA1$ALLSKY_SFC_SW_DWN,Ta=Satna_Temp_HO$T2M),order.by = HOURLY_SATNA)
+################################################PLANE OF ARRAY IRRADIANCE TRANSPOSITION###################################################
+poa_ho=calcGef(lat=24.56,modeTrk = "fixed",modeRad = "bdI",dataRad = meteo_data,
+               sample = "hour",keep.night = TRUE,
+               beta = 12,alfa = 0)
+hourly_poa=poa_ho@GefI
+hourly_df=as.data.frame(hourly_poa)
+master_panel=data.frame(Time=HOURLY_SATNA,
+                        Ta=Satna_Temp_HO$T2M,
+                        Gef=hourly_df$Gef)
+master_panel_long=master_panel%>%mutate(Time=as.POSIXct(Time, format="%Y-%m-%d %H"))
+master_panel_long=master_panel_long%>%mutate(YY=year(Time),
+                                             MM=month(Time),
+                                             DD=day(Time),
+                                             HH=hour(Time))
+################################################################CELL TEMPERATURE ESTIMATION###############################################
+master_panel_long=master_panel_long%>%mutate(Tcell=Ta+(Gef/800)*(45-20))
+master_panel_long=master_panel_long%>%mutate(Tcell=case_when(Gef==0~NA_real_,
+                                                             Gef>0~Tcell)
+                                             )
+#############################################################NOCT BASED DERATING###########################################################
+master_panel_long=master_panel_long%>%mutate(d_factor=1-((Tcell-25)*0.0035))
+master_panel_long=master_panel_long%>%mutate(PSH_H=(Gef/1000)*d_factor)
+#####################################################SOLAR FACTOR FOR MONTH################################################################
+monthlymaster=master_panel_long%>%group_by(YY,MM)%>%summarise(PSH_M=sum(PSH_H,na.rm = TRUE))
+monthlymaster$month=seq(from=as.Date("2024-06-01"),to=as.Date("2026-05-01"),by="month")
+monthlymaster=monthlymaster%>%mutate(month=format(month,"%d-%m-%Y"))
+###################################################EXTRACTION OF SATNA SOLAR PANEL DATASET################################################
+SATNASOLAR=read.csv("paste file path here")   #paste file path here
+SATNASOLAR=SATNASOLAR%>%filter(!HouseholdID %in% c("HH_97","HH_98","HH_99"))%>%drop_na(Import,Export,Solar_Capacity_kw)
+###################################################INTEGRATING POA AND TEMPERATURE WITH SATNA PANEL DATASET###############################
+SATNASOLAR=SATNASOLAR%>%left_join(monthlymaster,by="month")
+SATNASOLAR=SATNASOLAR%>%mutate(grossgen=(PSH_M*Solar_Capacity_kw)*0.88)     ###grossgen= gross generation
+SATNASOLAR=SATNASOLAR%>%mutate(SelfCon=grossgen-Export,
+                               SSR=SelfCon/(SelfCon+Import),                 #SSR= SELF-SUFFICIENCY RATIO
+                               EDR=Export/(SelfCon+Import),                  #EDR= EXPORT-TO-DEMAND RATIO
+                               GDR=Import/(SelfCon+Import))                  #GDR= GRID DEPENDENCT RATIO
+################################################COOLING DEGREE DAYS####################################################################
+satna_temp_CDD=Satna_Temp_HO%>%group_by(YEAR,MO,DY)%>%summarise(T_BASE=(max(T2M)+min(T2M))/2,
+                                                           CDD=pmax(0,T_BASE-24))
+satna_temp_CDD1=satna_temp_CDD%>%group_by(YEAR,MO)%>%summarise(CDD_M=sum(CDD))
+satna_temp_CDD1$month=seq(from=as.Date("2024-06-01"),to=as.Date("2026-05-01"),by="month")
+satna_temp_CDD1=satna_temp_CDD1%>%mutate(month=format(month,"%d-%m-%Y"))
+SATNASOLAR=SATNASOLAR%>%left_join(satna_temp_CDD1, by="month")
+satna_temp_HDD=Satna_Temp_HO%>%group_by(YEAR,MO,DY)%>%summarise(T_BASE=(max(T2M)+min(T2M))/2,
+                                                             HDD=pmax(0,18-T_BASE))
+satna_temp_HDD1=satna_temp_HDD%>%group_by(YEAR,MO)%>%summarise(HDD_M=sum(HDD))
+satna_temp_HDD1$month=seq(from=as.Date("2024-06-01"),to=as.Date("2026-05-01"),by="month")
+satna_temp_HDD1=satna_temp_HDD1%>%mutate(month=format(month,"%d-%m-%Y"))
+SATNASOLAR=SATNASOLAR%>%left_join(satna_temp_HDD1, by="month")
+SATNASOLAR=SATNASOLAR%>%mutate(CO2save=(SelfCon+Export)*0.675,  
+                               CO2emitt=Import*0.675,
+                               NCE=(CO2emitt-CO2save),
+                               PEDR=EDR*100,
+                               PGDR=GDR*100,
+                               PSSR=SSR*100)
+####################AGGREGATE SELF SUFFICIENCY RATIO############################################################################################
+sum(SATNASOLAR$SelfCon)/(sum(SATNASOLAR$SelfCon)+sum(SATNASOLAR$Import))*100
+###################################################AGGREGATE EDR############################################################################
+sum(SATNASOLAR$Export)/(sum(SATNASOLAR$SelfCon)+sum(SATNASOLAR$Import))*100
+####################################################AGGREGATE  GROSS DEPENDENCY RATIO############################################################
+sum(SATNASOLAR$Import)/(sum(SATNASOLAR$SelfCon)+sum(SATNASOLAR$Import))*100
+###################################################ADJUSTED SUBSIDY COST OF CARBON ABATEMENT#####################################################
+ASSC=SATNASOLAR%>%group_by(HouseholdID,Solar_Capacity_kw)%>%summarise(CO2s=mean(CO2save,na.rm=TRUE))%>%mutate(subsidy=case_when(Solar_Capacity_kw>=1 & Solar_Capacity_kw<2~30000,
+                                                                                                                                   Solar_Capacity_kw>=2 & Solar_Capacity_kw<3~60000,
+                                                                                                                                   Solar_Capacity_kw>=3~78000))
+
+ASSC=ASSC%>%mutate(ASCCA=(subsidy/sum((CO2s*12)*(1-0.006)^(1:20)))*1000)
+########################################################OVERALL MEAN OF ADJUSTED SUBSIDY COST OF CARBON ABATEMENT######################################
+mASSC=mean(ASSC$ASCCA)
+###########################################################ECONOMETRIC INVESTIGATION#########################################################
+selfc_CDD=feols(SelfCon~CDD_M|HouseholdID,data = SATNASOLAR,panel.id = ~HouseholdID+month)
+imp_CDD=feols(Import~CDD_M|HouseholdID,data = SATNASOLAR,panel.id = ~HouseholdID+month)
+nce_modelCDD=feols(NCE~CDD_M|HouseholdID,data = SATNASOLAR,panel.id = ~HouseholdID+month) 
+etable(selfc_CDD,imp_CDD,nce_modelCDD,vcov="dk")
+SATNA_data3=SATNASOLAR%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))%>%filter(PGDR>0,PGDR<100)
+SATNA_data4=SATNA_data3%>%filter(PEDR>0,PEDR<100)
+SATNA_data5=SATNA_data4%>%filter(PSSR>0,PSSR<100)
+GDRplot1=SATNA_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPGDR=mean(PGDR))
+GDRplot1=GDRplot1%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
+EDRplot2=SATNA_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPEDR=mean(PEDR))
+EDRplot2=EDRplot2%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
+SSRplot3=SATNA_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPSSR=mean(PSSR))
+SSRplot3=SSRplot3%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
+NCEplot4=SATNA_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanNCE=mean(NCE))
+NCEplot4=NCEplot4%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
+mixplot5=SATNA_data5%>%mutate(month1=as.Date(month, format="%Y-%m"))%>%group_by(month)%>%summarise(meanPSSR=mean(PSSR),meanPEDR=mean(PEDR),meanPGDR=mean(PGDR))
+mixplot5=mixplot5%>%mutate(MONTH1=as.Date(month,format= "%d-%m-%Y"))
+mixlong_plot=mixplot5%>%pivot_longer(cols = c(meanPSSR,meanPGDR,meanPEDR),
                                       names_to = "RATIO",
                                       values_to = "score")
-################################################ Fig1 Panel (A) ###########################################################################
-plotPGDR=ggplot(data=monthlyplot1, aes(x=MONTH1,y=meanPGDR))+
-  geom_point(color="black")+
-  geom_line()+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  labs(
-    title = "(A) GRID DEPENDENCY RATIO (GDR)",
-    x= "months",
-    y= "(%) percentage"
-  )+
-  theme_classic()
-#############################################Fig1 Panel (B)#################################################################################
-plotEDR=ggplot(data = monthlyplot2, aes(x=MONTH1,y=meanPEDR))+
-  geom_point(color="black")+
-  geom_line()+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  labs(
-    title = "(B) EXPORT-TO-DEMAND RATIO (EDR)",
-    x= "months",
-    y= "(%) percentage")+
-  theme_classic()
-######################################Fig1 Panel (C)########################################################################################
-plotPSSR=ggplot(data = monthlyplot3, aes(x=MONTH1,y=meanPSSR))+
-  geom_point(color="black")+
-  geom_line()+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  labs(
-    title = " (C) SELF SUFFICIENCY RATIO (SSR)",
-    x= "months",
-    y= "(%) percentage")+
-  theme_classic()
-#####################################Fig3 Panel (a)#######################################################################################
-plotNCE=ggplot(data = monthlyplot4, aes(x=MONTH1,y=meanNCE))+
-  geom_point(color="black")+
-  geom_line()+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  labs(
-    title = " (a) Net Carbon emission (NCE)",
-    x= "months",
-    y= "Carbon Saved (Per KG)"
-  )+
-  theme_classic()
- #####################################Fig2 Panel (a)####################################################################################### 
-glitGDR=ggplot(data = plot_data5, aes(x=MONTH1,y=PGDR))+
-  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  geom_smooth(aes(group = 1), method = "gam", color="red")+
-  labs(
-    title = "(a) GRID DEPENDENCY RATIO(GDR)",
-    x= "months",
-    y= "(%) percentage"
-  )+
-  theme_classic()
-###################################Fig2 Panel (b)######################################################################################
-glitPEDR=ggplot(data = plot_data5, aes(x=MONTH1,y=PEDR))+
-  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  geom_smooth(aes(group = 1), method = "gam", color="red")+
-  labs(
-    title = "(b) EXPORT-TO-DEMAND RATIO(EDR)",
-    x= "months",
-    y= "(%) percentage")+
-  theme_classic()
-################################Fig2 Panel (c)########################################################################################
-glitPSSR=ggplot(data = plot_data5, aes(x=MONTH1,y=PSSR))+
-  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  geom_smooth(aes(group = 1), method = "gam", color="red")+
-  labs(
-    title = "(c) SELF SUFFICIENCY RATIO (SSR)",
-    x= "months",
-    y= "(%) percentage")+
-  theme_classic()
-############################Fig3 panel(b)############################################################################################
-glitNCE=ggplot(data = plot_data5, aes(x=MONTH1,y=NCE))+
-  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
-  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
-  geom_smooth(aes(group = 1), method = "gam", color="red")+
-  labs(
-    title = " (b) Net Carbon emission (NCE)",
-    x= "months",
-    y= "Carbon Saved (Per KG)"
-  )+
-  theme_classic()
-#########################Fig4#######################################################################################################
-multiplot=ggplot(data = long_plot,aes(x=MONTH1,y=score, color= RATIO,linetype = RATIO))+
+###############################################################figure 4#####################################################################
+mixplot=ggplot(data = mixlong_plot,aes(x=MONTH1,y=score, color= RATIO,linetype = RATIO))+
   geom_point(color="black")+
   geom_line(linewidth = 0.8)+
   scale_colour_brewer(palette = "Dark2",name = "RATIO",
@@ -154,28 +130,88 @@ multiplot=ggplot(data = long_plot,aes(x=MONTH1,y=score, color= RATIO,linetype = 
     y= "(%) percentage"
   )+
   theme_classic()
-#########################OVERALL SELF SUFFICIENCY RATIO(SSR) OF ENTIRE PANEL##############################################################
-OSSR=sum(NEWSATNASOLAR$SelfCon)/(sum(NEWSATNASOLAR$SelfCon)+sum(NEWSATNASOLAR$Import))*100
-print(OSSR)
-########################OVERALL GRID DEPENDECT RATIO (GDR) OF ENTIRE PANEL##############################################################
-OGDR=sum(NEWSATNASOLAR$Import)/(sum(NEWSATNASOLAR$SelfCon)+sum(NEWSATNASOLAR$Import))*100
-print(OGDR)
-#######################OVERALL EXPORT-TO-DEMAND RATIO (EDR) OF ENTIRE PANEL##############################################################
-OEDR=sum(NEWSATNASOLAR$Export)/(sum(NEWSATNASOLAR$SelfCon)+sum(NEWSATNASOLAR$Import))*100
-print(OEDR)
-#######################ADJUSTED SUBSIDY COST OF CARBON ABATEMENT (ASCCA)##################################################################
-ASSC=NEWSATNASOLAR%>%group_by(HouseholdID,Solar_Capacity_kw)%>%summarise(CO2s=mean(CO2save,na.rm=TRUE))%>%mutate(subsidy=case_when(Solar_Capacity_kw>=1 & Solar_Capacity_kw<2~30000,
-                                       Solar_Capacity_kw>=2 & Solar_Capacity_kw<3~60000,
-                                       Solar_Capacity_kw>=3~78000))
-ASSC=ASSC%>%mutate(ASCCA=(subsidy/sum((CO2s*12)*(1-0.006)^(1:20)))*1000)
-#############################OVERALL MEAN OF ASCCA FOR THE PANEL##########################################################################
-meanACSSC=mean(ASSC$ASCCA)
-print(meanACSSC)
-#############################OVERALL MEAN OF NET CARBON EMISION (NCE)#####################################################################
-mNCE=mean(NEWSATNASOLAR$NCE)
-print(mNCE)
-#############################ONE WAY FIXED EFFECT MODEL (WG)##############################################################################
-selfc=feols(SelfCon~TEMP2|HouseholdID,data = NEWSATNASOLAR,cluster = ~HouseholdID)
-imp=feols(Import~TEMP2|HouseholdID,data = NEWSATNASOLAR,cluster = ~HouseholdID)
-nce_model=feols(NCE~TEMP2|HouseholdID,data = NEWSATNASOLAR,cluster = ~HouseholdID)
-etable(selfc,imp,nce_model)
+##########################################################################fig1 panel (a)######################################################
+plotGDR=ggplot(data=GDRplot1, aes(x=MONTH1,y=meanPGDR))+
+  geom_point(color="black")+
+  geom_line()+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  labs(
+    title = "(a) GRID DEPENDENCY RATIO (GDR)",
+    x= "months",
+    y= "(%) percentage"
+  )+
+  theme_classic()
+########################################################################fig1 panel (b)######################################################
+plotEDR=ggplot(data = EDRplot2, aes(x=MONTH1,y=meanPEDR))+
+  geom_point(color="black")+
+  geom_line()+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  labs(
+    title = "(b) EXPORT-TO-DEMAND RATIO (EDR)",
+    x= "months",
+    y= "(%) percentage")+
+  theme_classic()
+###############################################################fig1 panel (c)######################################################################
+plotSSR=ggplot(data = SSRplot3, aes(x=MONTH1,y=meanPSSR))+
+  geom_point(color="black")+
+  geom_line()+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  labs(
+    title = " (c) SELF SUFFICIENCY RATIO (SSR)",
+    x= "months",
+    y= "(%) percentage")+
+  theme_classic()
+########################################################fig3 panel (a)#########################################################################
+plotNCE=ggplot(data = NCEplot4, aes(x=MONTH1,y=meanNCE))+
+  geom_point(color="black")+
+  geom_line()+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  labs(
+    title = " (a) Net Carbon emission (NCE)",
+    x= "months",
+    y= "Carbon Saved (Per KG)"
+  )+
+  theme_classic()
+##########################################################fig2 panel (a)######################################################################
+scGDR=ggplot(data = SATNA_data5, aes(x=MONTH1,y=PGDR))+
+  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  geom_smooth(aes(group = 1), method = "gam", color="red")+
+  labs(
+    title = "(a) GRID DEPENDENCY RATIO(GDR)",
+    x= "months",
+    y= "(%) percentage"
+  )+
+  theme_classic()
+#######################################################fig2 panel (b)############################################################################
+scEDR=ggplot(data = SATNA_data5, aes(x=MONTH1,y=PEDR))+
+  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  geom_smooth(aes(group = 1), method = "gam", color="red")+
+  labs(
+    title = "(b) EXPORT-TO-DEMAND RATIO(EDR)",
+    x= "months",
+    y= "(%) percentage")+
+  theme_classic()
+###################################################fig2 panel (c)#################################################################################
+scSSR=ggplot(data = SATNA_data5, aes(x=MONTH1,y=PSSR))+
+  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  geom_smooth(aes(group = 1), method = "gam", color="red")+
+  labs(
+    title = "(c) SELF SUFFICIENCY RATIO (SSR)",
+    x= "months",
+    y= "(%) percentage")+
+  theme_classic()
+#################################################fig3 panel (b)####################################################################################
+scNCE=ggplot(data = SATNA_data5, aes(x=MONTH1,y=NCE))+
+  geom_jitter(width = 0.5, height=0, alpha=0.2,color="grey30")+
+  scale_x_date(date_labels = "%b %Y", date_breaks = "1 months")+
+  geom_smooth(aes(group = 1), method = "gam", color="red")+
+  labs(
+    title = " (b) Net Carbon emission (NCE)",
+    x= "months",
+    y= "Carbon Saved (Per KG)"
+  )+
+  theme_classic()
+
